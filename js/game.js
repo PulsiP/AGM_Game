@@ -17,17 +17,20 @@ let grassTexture;
 let sandTexture;
 let pizzaGroup;
 let roadPizzas = [];
+let pizzaPrefab = null;
+let pastaPrefab = null;
 
 
 let currentLaneIndex = 1;
 const lanePositions = [-4, 0, 4];
 const carBasePosition = new THREE.Vector3(0, 2, 3.5);
-const cameraBaseOffset = new THREE.Vector3(0, 6, 9);
+const cameraBaseOffset = new THREE.Vector3(0, 4.8, 9.2);
+const cameraLookOffset = new THREE.Vector3(0, 1.4, 1.0);
 const maxCarYaw = 0.55;
 const maxCarRoll = 0.12;
 const baseForwardSpeed = 18;
-const maxForwardSpeed = 36;
-const speedIncreasePerSecond = 0.45;
+const maxForwardSpeed = 70;
+const speedIncreasePerSecond = 0.35;
 
 const roadsideActors = [];
 const roadsidePalette = [0xedede9, 0xffd166, 0xf4a261, 0xd8e2dc, 0xbde0fe, 0xe9c46a];
@@ -36,6 +39,7 @@ const laneLineLength = 14;
 const laneLineGap = 10;
 const roadLength = 150;
 const roadTextureRepeatY = 12;
+const roadsideBaseSpacing = 5.2;
 const obstacleCollisionDistance = 1.5;
 const healerCollisionDistance = 1.0;
 
@@ -59,6 +63,7 @@ let maxLives = 3;
 let lives = startingLives;
 
 let gameOver = false;
+let score = 0;
 
 let buildingParts = [];
 let buildingPositionsL = [-11.5, 
@@ -83,18 +88,27 @@ let buildingRotations = [Math.PI/2,
                          Math.PI, 
                          -Math.PI/2,];
 
-//let player;
-init();
+let startButton;
+let isRunning = false;
 
-loadScene();
+let damageFlash;
+const cameraTargetPosition = new THREE.Vector3();
+const cameraLookTarget = new THREE.Vector3();
 
-render();
 
-function init()
+async function init()
 {
     renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize( window.innerWidth, window.innerHeight );
     renderer.setPixelRatio(window.devicePixelRatio);
+
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.78;
+
+    
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.72;
@@ -102,19 +116,219 @@ function init()
     document.getElementById('container').appendChild( renderer.domElement );
 
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x90e0ef);
-    scene.fog = new THREE.Fog(0x90e0ef, 55, 75);
+    scene.background = new THREE.Color(0x9ad0f5);
+    scene.fog = new THREE.Fog(0x9ad0f5, 55, 75);
+
+    // const loader = new THREE.RGBELoader();
+
+    // loader.load('textures/sky2.hdr', function (texture) {
+    //     texture.mapping = THREE.EquirectangularReflectionMapping;
+    //     scene.background = texture;
+    // });
+
+    // scene.fog = new THREE.FogExp2(0x90e0ef, 0.03);
+    
+
 
 
     const aspectRatio = window.innerWidth / window.innerHeight;
-    camera = new THREE.PerspectiveCamera(60, aspectRatio, 0.1, 120);
+    camera = new THREE.PerspectiveCamera(50, aspectRatio, 0.1, 120);
     camera.position.copy(cameraBaseOffset);
     camera.lookAt(0, 1.2, 0);
+
+
+    
 
     window.addEventListener('resize', updateAspectRatio );
     window.addEventListener('keydown', onKeyDown);
 
+    bindEvents();
 
+    startButton.disabled = true;
+    startButton.textContent = "Loading...";
+
+    damageFlash = document.getElementById('damageFlash');
+
+}
+
+function triggerDamageFlash() {
+    if (!damageFlash) return;
+
+    damageFlash.style.opacity = '1';
+
+    clearTimeout(triggerDamageFlash.timeoutId);
+    triggerDamageFlash.timeoutId = setTimeout(() => {
+        damageFlash.style.opacity = '0';
+    }, 140);
+}
+
+function createBackgroundCity() {
+    const geometry = new THREE.BoxGeometry(20, 20, 5);
+    const material = new THREE.MeshBasicMaterial({
+        color: 0x6c757d
+    });
+
+    for (let i = -2; i <= 2; i++) {
+        const building = new THREE.Mesh(geometry, material);
+        building.position.set(-80, 10, i * 25); // lontani!
+        scene.add(building);
+
+        const buildingR = new THREE.Mesh(geometry, material);
+        buildingR.position.set(80, 10, i * 25); // lontani!
+        scene.add(buildingR);
+    }
+
+    
+    const wall = new THREE.Mesh(
+    new THREE.PlaneGeometry(200, 50),
+    new THREE.MeshBasicMaterial({ color: 0xa0c4ff })
+    );
+
+    wall.position.set(-25, 25, 0);
+    wall.rotation.y = Math.PI / 2;
+
+    scene.add(wall);
+
+    const wall2 = new THREE.Mesh(
+        new THREE.PlaneGeometry(200, 50),
+        new THREE.MeshBasicMaterial({ color: 0xa0c4ff })
+    );
+
+    wall2.position.set(25, 25, 0);
+    wall2.rotation.y = -Math.PI / 2;
+
+
+    scene.add(wall2);
+}
+
+
+
+async function preloadAssets() {
+    await preloadBuildings();
+    await preloadHealers();
+    loadLights();
+    loadRoad();
+    loadGrass();
+    await loadCar();
+}
+
+function preloadBuildings() {
+        return new Promise((resolve, reject) => {
+            const loader = new THREE.GLTFLoader();
+            loader.load('models/6_buildings/scene.gltf', 
+            function (gltf) {
+                buildingParts = [];
+
+                gltf.scene.traverse((child) => {
+                    if (child.isMesh) {
+                        buildingParts.push(child);
+                    }
+                });
+
+                console.log("Mesh trovate:", buildingParts);
+                resolve(buildingParts);
+            },function (xhr) {
+                if (xhr.total) {
+                    console.log((xhr.loaded / xhr.total * 100) + '% loaded');
+                }
+            },
+            function (error) {
+                console.log('An error happened', error);
+                reject(error);
+            }
+        );
+    });
+}
+
+async function preloadHealers() {
+    const [pizzaGLTF, pastaGLTF] = await Promise.all([
+        preloadGLTF('models/pizza__and_pizza_box/scene.gltf'),
+        preloadGLTF('models/pasta/scene.gltf')
+    ]);
+
+    pizzaPrefab = pizzaGLTF.scene;
+    pastaPrefab = pastaGLTF.scene;
+
+    [pizzaPrefab, pastaPrefab].forEach((prefab) => {
+        prefab.traverse((child) => {
+            if (!child.isMesh || !child.material) return;
+
+            child.castShadow = true;
+            child.receiveShadow = true;
+
+            const materials = Array.isArray(child.material) ? child.material : [child.material];
+            materials.forEach((material) => {
+                if (!material) return;
+                if (material.map) {
+                    material.map.encoding = THREE.sRGBEncoding;
+                }
+                material.needsUpdate = true;
+            });
+        });
+    });
+}
+
+function bindEvents() {
+    startButton = document.getElementById("startButton");
+    startButton.addEventListener("click", startGame);
+}
+
+function startGame() {
+    resetGame();
+    isRunning = true;
+    startButton.textContent = "Rigioca";
+    document.getElementById("startScreen").style.display = "none";
+    document.getElementById("finalScore").style.display = "none";
+    updateHud();
+    clock.start();
+}
+
+function updateHud() {
+    document.getElementById("lives").textContent = lives;
+    document.getElementById("speed").textContent = currentForwardSpeed.toFixed(1);
+
+}  
+
+function resetGame() {
+
+    lives = startingLives;
+    score = 0;
+    elapsedGameTime = 0.0;
+    currentForwardSpeed = baseForwardSpeed;
+    currentObstacleSpawnInterval = obstacleSpawnInterval;
+    currentPizzaSpawnInterval = pizzaSpawnInterval;
+    obstacleSpawnTimer = 0.0;
+    pizzaSpawnTimer = 0.0;
+
+    gameOver = false;
+    currentLaneIndex = 1;
+
+    if (player) {
+        player.position.set(lanePositions[currentLaneIndex], 0, 0);
+    }
+
+    if (carModel) {
+        carModel.position.copy(carBasePosition);
+        carModel.rotation.set(0, Math.PI, 0);
+    }
+
+    if (camera) {
+        camera.position.copy(cameraBaseOffset);
+        camera.lookAt(0, cameraLookOffset.y, carBasePosition.z - 2.5);
+    }
+
+    // Rimuove tutti gli ostacoli e pizze esistenti
+    roadObstacles.forEach(obstacle => obstacleGroup.remove(obstacle));
+    roadObstacles = [];
+    roadPizzas.forEach(pizza => pizzaGroup.remove(pizza));
+    roadPizzas = [];
+
+    roadsideActors.forEach((actor) => roadsideGroup.remove(actor));
+    roadsideActors.length = 0;
+
+    if (roadsideGroup) {
+        populateRoadside();
+    }
 }
 
 // UTILS 
@@ -126,63 +340,6 @@ function createObstacle() {
     return obstacle;
 }
 
-function createItalianBuilding(floors = 2, color = 0xf1e0c5, roofColor = 0x8b0000) {
-
-  const building = new THREE.Group();
-
-  const baseSize = 10;
-  const floorHeight = 3.5;
-  const totalHeight = floors * floorHeight;
-
-  // 🧱 Corpo principale
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(baseSize, totalHeight, baseSize),
-    new THREE.MeshPhongMaterial({ color: color })
-  );
-  body.position.y = totalHeight / 2;
-  building.add(body);
-
-  // 🏠 Tetto
-  const roof = new THREE.Mesh(
-    new THREE.BoxGeometry(baseSize + 0.5, 0.5, baseSize + 0.5),
-    new THREE.MeshPhongMaterial({ color: roofColor })
-  );
-  roof.position.y = totalHeight + 0.25;
-  building.add(roof);
-
-  // 🚪 Porta (solo al piano terra)
-  const door = new THREE.Mesh(
-    new THREE.BoxGeometry(1.5, 2, 0.2),
-    new THREE.MeshPhongMaterial({ color: 0x5c3a21 })
-  );
-  door.position.set(0, 1, baseSize / 2 + 0.1);
-  building.add(door);
-
-  // 🪟 Finestre
-  const windowMaterial = new THREE.MeshPhongMaterial({ color: 0x87CEFA });
-
-  for (let floor = 1; floor <= floors; floor++) {
-
-    const y = floor * floorHeight - floorHeight / 2;
-
-    // niente finestre al piano terra centrale (c’è la porta)
-    for (let x of [-3, 0, 3]) {
-
-      if (floor === 1 && x === 0) continue;
-
-      const window = new THREE.Mesh(
-        new THREE.BoxGeometry(1, 1, 0.2),
-        windowMaterial
-      );
-
-      window.position.set(x, y, baseSize / 2 + 0.1);
-      building.add(window);
-    }
-  }
-  building.rotation.y = Math.PI/2;
-
-  return building;
-}
 
 function createRandomBuilding(side) {
     //const floors = 2 + Math.floor(Math.random() * 4);
@@ -260,7 +417,7 @@ function updateAspectRatio() {
   camera.updateProjectionMatrix();
 }
 
-function loadScene() {
+async function loadScene() {
     roadgroup = new THREE.Group();
     scene.add(roadgroup);
 
@@ -277,43 +434,57 @@ function loadScene() {
     player.position.x = lanePositions[currentLaneIndex];
     scene.add(player);
 
-    const loader = new THREE.GLTFLoader();
+    await preloadAssets();
 
-    loader.load('models/6_buildings/scene.gltf', 
-        function (gltf) {
 
-            gltf.scene.traverse((child) => {
-
-                if (child.isMesh) {
-                    buildingParts.push(child);
-                }
-
-            });
-
-            console.log("Mesh trovate:", buildingParts);
-            populateRoadside();
-        },function (xhr) {
-            if (xhr.total) {
-                console.log((xhr.loaded / xhr.total * 100) + '% loaded');
-            }
-        },
-        function (error) {
-            console.log('An error happened', error);
-        }
-);
-
-    loadLights();
-    loadRoad();
-    loadGrass();
+    populateRoadside();
+    createBackgroundCity();
     //loadSea();
-    loadCar();
+
+
+    startButton.disabled = false;
+    startButton.textContent = "Start";
     
 }
 
 function loadLights(){
-    const light = new THREE.DirectionalLight(0xffffff, 0.75);
-    light.position.set(5, 10, 5);
-    scene.add(light);
+    // const light = new THREE.DirectionalLight(0xffffff, 0.75);
+    // light.position.set(5, 10, 5);
+    // scene.add(light);
+
+    const keyLight = new THREE.DirectionalLight(0xfff1d6, 1.1);
+    keyLight.position.set(8, 14, 6);
+    keyLight.castShadow = true;
+
+    keyLight.shadow.mapSize.width = 2048;
+    keyLight.shadow.mapSize.height = 2048;
+
+    keyLight.shadow.camera.left = -18;
+    keyLight.shadow.camera.right = 18;
+    keyLight.shadow.camera.top = 18;
+    keyLight.shadow.camera.bottom = -18;
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 40;
+
+    keyLight.shadow.bias = -0.00015;
+    keyLight.shadow.normalBias = 0.02;
+
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xbfe3ff, 0.35);
+    fillLight.position.set(-10, 8, 4);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.45);
+    rimLight.position.set(0, 6, -12);
+    scene.add(rimLight);
+
+    const hemiLight = new THREE.HemisphereLight(0xbfe8ff, 0xd9c7a1, 0.28);
+    scene.add(hemiLight);
+
+
+
+
 
 }
 
@@ -368,61 +539,7 @@ function loadRoad(){
     });
 }
 
-function loadSea(){
-    const sea = new THREE.Mesh(
-    new THREE.PlaneGeometry(140, 140),
-    new THREE.MeshStandardMaterial({
-        color: 0x2d8fcb,
-        transparent: true,
-        opacity: 0.92,
-        roughness: 0.18,
-        metalness: 0.1
-        })
-    );
-    sea.rotation.x = -Math.PI / 2;
-    sea.position.set(0, -0.28, -16);
-    scene.add(sea);
 
-    const loader = new THREE.TextureLoader();
-
-    const colorMap = loader.load('textures/sand/Ground054_2K-JPG_Color.jpg');
-    const normalMap = loader.load('textures/sand/Ground054_2K-JPG_NormalGL.jpg');
-    const roughnessMap = loader.load('textures/sand/Ground054_2K-JPG_Roughness.jpg');
-    sandTexture = colorMap;
-    
-    colorMap.encoding = THREE.sRGBEncoding;
-
-    colorMap.wrapS = colorMap.wrapT = THREE.RepeatWrapping;
-    colorMap.repeat.set(3, 16);
-
-    normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
-    normalMap.repeat.set(3, 16);
-
-    roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-    roughnessMap.repeat.set(3, 16);
-
-    const sandMaterial = new THREE.MeshStandardMaterial({
-        map: colorMap,
-        normalMap: normalMap,
-        roughnessMap: roughnessMap,
-        roughness: 0.95
-    });
-
-    const beachTop = new THREE.Mesh(
-        new THREE.PlaneGeometry(5.5, 150),
-        sandMaterial
-    );
-    beachTop.rotation.x = -Math.PI / 2;
-    beachTop.position.set(8.7, -0.11, 0);
-    scene.add(beachTop);
-
-    const beachBase = new THREE.Mesh(
-        new THREE.BoxGeometry(5.5, 0.12, 150),
-        new THREE.MeshStandardMaterial({ color: 0xdcc9a3, roughness: 1 })
-    );
-    beachBase.position.set(8.7, -0.18, 0);
-    scene.add(beachBase);
-}
 
 function loadGrass() {
     const loader = new THREE.TextureLoader();
@@ -474,44 +591,63 @@ function loadGrass() {
 
 
 function loadCar() {
-    const loader = new THREE.GLTFLoader();
-    const model = 'models/polski_fiat_fiat_126p/scene.gltf';
+    return new Promise((resolve, reject) => {
+        const model = 'models/polski_fiat_fiat_126p/scene.gltf';
+        const manager = new THREE.LoadingManager();
+        const loader = new THREE.GLTFLoader(manager);
+        const lastSlashIndex = model.lastIndexOf('/');
+        const resourcePath = lastSlashIndex >= 0 ? model.slice(0, lastSlashIndex + 1) : '';
 
-    loader.load(
-        model,
-        function (gltf) {
-            const object = gltf.scene;
-            carModel = object;
-            object.position.copy(carBasePosition);
-            object.rotation.set(0, Math.PI, 0);
-            object.scale.set(1.3, 1.3, 1.3);
-
-            object.traverse(function (child) {
-                if (!child.isMesh || !child.material) return;
-
-                const materials = Array.isArray(child.material) ? child.material : [child.material];
-
-                materials.forEach(function (material) {
-                    const materialName = (material.name || '').toLowerCase();
-
-                    if (materialName.includes('paint') || materialName.includes('car')) {
-                        material.color = new THREE.Color(0xb7efc5);
-                        material.needsUpdate = true;
-                    }
-                });
-            });
-
-            player.add(object);
-        },
-        function (xhr) {
-            if (xhr.total) {
-                console.log((xhr.loaded / xhr.total * 100) + '% loaded');
-            }
-        },
-        function (error) {
-            console.log('An error happened', error);
+        if (resourcePath) {
+            loader.setResourcePath(resourcePath);
         }
-    );
+
+        manager.setURLModifier(function (url) {
+            const separator = url.includes('?') ? '&' : '?';
+            return `${url}${separator}v=${Date.now()}`;
+        });
+
+        loader.load(
+            model,
+            function (gltf) {
+                const object = gltf.scene;
+                carModel = object;
+                object.position.copy(carBasePosition);
+                object.rotation.set(0, Math.PI, 0);
+                object.scale.set(1.3, 1.3, 1.3);
+
+                object.traverse(function (child) {
+                    if (!child.isMesh || !child.material) return;
+
+                    const materials = Array.isArray(child.material) ? child.material : [child.material];
+
+                    child.castShadow = true;
+                    child.receiveShadow = true;
+
+                    materials.forEach(function (material) {
+                        const materialName = (material.name || '').toLowerCase();
+
+                        if (materialName.includes('paint') || materialName.includes('car')) {
+                            material.color = new THREE.Color(0xb7efc5);
+                            material.needsUpdate = true;
+                        }
+                    });
+                });
+
+                player.add(object);
+                resolve(object);
+            },
+            function (xhr) {
+                if (xhr.total) {
+                    console.log((xhr.loaded / xhr.total * 100) + '% loaded');
+                }
+            },
+            function (error) {
+                console.log('An error happened', error);
+                reject(error);
+            }
+        );
+    });
 }
 
 function onKeyDown(event) {
@@ -525,9 +661,10 @@ function onKeyDown(event) {
 }
 
 function populateRoadside() {
-    for (let i = 0; i < 26; i++) {
-        spawnRoadsideActor(1, -18 - i * 4);
-        spawnRoadsideActor(-1, -18 - i * 4);
+    for (let i = 0; i < 32; i++) {
+        const zPosition = -16 - i * roadsideBaseSpacing;
+        spawnRoadsideActor(1, zPosition);
+        spawnRoadsideActor(-1, zPosition);
     }
 }
 
@@ -567,11 +704,11 @@ function spawnRoadsideActor(side, zPosition) {
     roadsideActors.push(actor);
 }
 
-function recycleRoadsideActor(actor, furthestZ) {
+function recycleRoadsideActor(actor, spawnZ) {
     roadsideGroup.remove(actor);
     const index = roadsideActors.indexOf(actor);
     if (index >= 0) roadsideActors.splice(index, 1);
-    spawnRoadsideActor(actor.userData.side, furthestZ - (4 + Math.random() * 3));
+    spawnRoadsideActor(actor.userData.side, spawnZ);
 }
 
 function updateRoadMovement(delta) {
@@ -604,8 +741,17 @@ function updateRoadMovement(delta) {
         furthestZ = Math.min(furthestZ, actor.position.z);
     });
 
-    const actorsToRecycle = roadsideActors.filter((actor) => actor.position.z > recycleThreshold);
-    actorsToRecycle.forEach((actor) => recycleRoadsideActor(actor, furthestZ));
+    const spacingRatio = (currentForwardSpeed - baseForwardSpeed) / (maxForwardSpeed - baseForwardSpeed || 1);
+    const spawnSpacing = THREE.MathUtils.lerp(roadsideBaseSpacing, 2.8, spacingRatio);
+    const actorsToRecycle = roadsideActors
+        .filter((actor) => actor.position.z > recycleThreshold)
+        .sort((actorA, actorB) => actorA.position.z - actorB.position.z);
+
+    let nextSpawnZ = furthestZ - spawnSpacing;
+    actorsToRecycle.forEach((actor) => {
+        recycleRoadsideActor(actor, nextSpawnZ);
+        nextSpawnZ -= spawnSpacing;
+    });
 }
 
 function updatePlayerAndCamera(delta) {
@@ -628,14 +774,14 @@ function updatePlayerAndCamera(delta) {
     carModel.rotation.y = THREE.MathUtils.lerp(carModel.rotation.y, Math.PI + targetYaw, delta * 7);
     carModel.rotation.z = THREE.MathUtils.lerp(carModel.rotation.z, targetRoll, delta * 8);
 
-    const cameraTargetPosition = new THREE.Vector3(
+    cameraTargetPosition.set(
         player.position.x,
         cameraBaseOffset.y,
         cameraBaseOffset.z
     );
-    const cameraLookTarget = new THREE.Vector3(
+    cameraLookTarget.set(
         player.position.x,
-        1.4,
+        cameraLookOffset.y,
         carBasePosition.z - 2.5
     );
 
@@ -665,37 +811,23 @@ function updateObstacles(delta) {
 
 function spawnPizza(){
     const healerLaneX = lanePositions[Math.floor(Math.random() * 3)];
-    let healer;
-
-    if (Math.random() < 0.5) {
-        healer = gltfLoader('models/pizza__and_pizza_box/scene.gltf', {
-            parent: pizzaGroup,
-            position: new THREE.Vector3(0, 0.0, -10),
-            rotation: new THREE.Euler(0, Math.PI, 0),
-            scale: new THREE.Vector3(0.9, 0.9, 0.9),
-            castShadow: true,
-            receiveShadow: true
-        });
-
-    }
-    else {
-        healer = gltfLoader('models/pasta/scene.gltf', {
-            parent: pizzaGroup,
-            position: new THREE.Vector3(0, 0.0, -10),
-            rotation: new THREE.Euler(0, Math.PI, 0),
-            scale: new THREE.Vector3(5.9, 5.9, 5.9),
-            castShadow: true,
-            receiveShadow: true
-        });
+    const usePizza = Math.random() < 0.5;
+    const source = usePizza ? pizzaPrefab : pastaPrefab;
+    if (!source) {
+        return;
     }
 
-
-
-
-
+    const healer = source.clone(true);
     healer.position.set(healerLaneX, 0, -120);
+    healer.rotation.set(0, Math.PI, 0);
+    healer.scale.setScalar(usePizza ? 0.9 : 5.9);
+    healer.traverse((child) => {
+        if (!child.isMesh) return;
+        child.castShadow = true;
+        child.receiveShadow = true;
+    });
+    pizzaGroup.add(healer);
     roadPizzas.push(healer);
-
 }
 
 
@@ -782,13 +914,20 @@ function checkCollisions() {
 
 function onHealerCollected() {
     if (lives < maxLives) {
-        lives++;
+        if (Math.random() < 0.5) {
+            lives++;
+        }
+        //lives++;
+        score += 50;
         console.log(`Healer collected! Lives: ${lives}`);
+
     }
 }
 
 function onObstacleCollision() {
     lives--;
+    triggerDamageFlash();
+
     console.log(`Lives remaining: ${lives}`);
     
     if (lives <= 0) {
@@ -811,19 +950,41 @@ function updateGameSpeed(delta) {
 
 function render()
 {
+    requestAnimationFrame( render );
+    if (!isRunning) {
+        
+        return;
+    }
     if (gameOver) {
+        isRunning = false;
+        document.getElementById("finalScoreValue").textContent = Math.trunc(score);
+        document.getElementById("finalScore").style.display = "block";
+        document.getElementById("startScreen").style.display = "flex";
         return; // Ferma il ciclo di rendering
     }
 
-
-    requestAnimationFrame( render );
     const delta = clock.getDelta(); // Tiempo en segundos desde el último frame
     if (mixer) mixer.update(delta);
+
+    score += 0.1 * (currentForwardSpeed/maxForwardSpeed); // Aumenta el puntaje basado en la velocidad y el tiempo transcurrido
+
+    document.getElementById("lives").textContent = lives;
+    document.getElementById("speed").textContent = currentForwardSpeed.toFixed(1);
+    document.getElementById("score").textContent = Math.trunc(score);
+
     updateGameSpeed(delta);
     updateRoadMovement(delta);
     updatePlayerAndCamera(delta);
     updateObstacles(delta);
     updatePizza(delta);
     checkCollisions();
+    
     renderer.render( scene, camera );
 }
+
+//let player;
+init();
+
+loadScene();
+
+render();

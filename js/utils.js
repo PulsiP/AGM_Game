@@ -80,3 +80,33 @@ function gltfLoader(modelPath, options = {}) {
 
     return container;
 }
+
+function preloadGLTF(modelPath) {
+    return new Promise((resolve, reject) => {
+        const manager = new THREE.LoadingManager();
+        const loader = new THREE.GLTFLoader(manager);
+        const lastSlashIndex = modelPath.lastIndexOf('/');
+        const resourcePath = lastSlashIndex >= 0 ? modelPath.slice(0, lastSlashIndex + 1) : '';
+
+        if (resourcePath) {
+            loader.setResourcePath(resourcePath);
+        }
+
+        manager.setURLModifier(function (url) {
+            const separator = url.includes('?') ? '&' : '?';
+            return `${url}${separator}v=${Date.now()}`;
+        });
+
+        loader.load(
+            modelPath,
+            function (gltf) {
+                resolve(gltf);
+            },
+            undefined,
+            function (error) {
+                console.error(`Errore preload GLTF: ${modelPath}`, error);
+                reject(error);
+            }
+        );
+    });
+}
